@@ -47,6 +47,11 @@ export async function POST(request: NextRequest) {
 
   let totalSynced = 0
   const errors: Array<{ item_id: string; step: string; message: string; plaid?: unknown }> = []
+  // Collect every "YYYY-MM" touched by this sync so we can recompute all
+  // affected monthly_summaries rows at the end, not just the current month.
+  // This matters when Plaid's historical backfill delivers transactions
+  // for months in the past.
+  const touchedMonths = new Set<string>()
 
   for (const plaidItem of plaidItems) {
     try {
@@ -150,11 +155,27 @@ export async function POST(request: NextRequest) {
           pending: tx.pending,
         }, { onConflict: "plaid_transaction_id" })
 
+        // Track the month this transaction lives in so we can recompute
+        // its monthly summary after the loop.
+        if (typeof tx.date === "string") {
+          touchedMonths.add(tx.date.slice(0, 7)) // "YYYY-MM"
+        }
         totalSynced++
       }
 
       // Remove deleted transactions
       for (const removed_tx of removed) {
+        // Fetch the row's date before deleting so we know which month's
+        // summary needs recomputing.
+        const { data: existing } = await service
+          .from("transactions")
+          .select("date")
+          .eq("plaid_transaction_id", removed_tx.transaction_id)
+          .eq("user_id", userId)
+          .maybeSingle()
+        if (existing?.date) {
+          touchedMonths.add((existing.date as string).slice(0, 7))
+        }
         await service
           .from("transactions")
           .delete()
@@ -191,14 +212,35 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Recompute monthly summary for the current month
-  try {
-    const now = new Date()
-    await recomputeMonthSummary(service as any, userId, now.getFullYear(), now.getMonth() + 1)
-  } catch (err: any) {
-    console.error("[plaid/sync] summary recompute failed", err?.message ?? err)
+  // Always make sure the current month is up to date, even if no rows
+  // landed in it this pass (e.g., a historical-only delivery).
+  const now = new Date()
+  const pad2 = (n: number) => String(n).padStart(2, "0")
+  touchedMonths.add(`${now.getFullYear()}-${pad2(now.getMonth() + 1)}`)
+
+  // Recompute every affected month's summary. We run these sequentially
+  // because recomputeMonthSummary writes to monthly_summaries and we don't
+  // want concurrent upserts racing on the same (user_id, year, month).
+  for (const ym of touchedMonths) {
+    const [yStr, mStr] = ym.split("-")
+    const y = Number(yStr)
+    const m = Number(mStr)
+    try {
+      await recomputeMonthSummary(service as any, userId, y, m)
+    } catch (err: any) {
+      console.error("[plaid/sync] summary recompute failed", {
+        year: y,
+        month: m,
+        message: err?.message ?? err,
+      })
+    }
   }
 
-  console.log("[plaid/sync] done", { userId, synced: totalSynced, errors: errors.length })
+  console.log("[plaid/sync] done", {
+    userId,
+    synced: totalSynced,
+    months: Array.from(touchedMonths),
+    errors: errors.length,
+  })
   return NextResponse.json({ synced: totalSynced, errors })
 }

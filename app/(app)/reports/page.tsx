@@ -25,7 +25,11 @@ export default function ReportsPage() {
 
   const pad = (n: number) => String(n).padStart(2, "0")
   const monthStart = `${year}-${pad(month)}-01`
-  const monthEnd = `${year}-${pad(month)}-31`
+  // new Date(year, month, 0) == last day of the target month. Using a literal
+  // "-31" here silently breaks the transactions query on months with fewer
+  // days (Feb/Apr/Jun/Sep/Nov) because Postgres rejects dates like 2026-04-31.
+  const daysInMonth = new Date(year, month, 0).getDate()
+  const monthEnd = `${year}-${pad(month)}-${pad(daysInMonth)}`
   const { elapsed, total, pct: monthPct } = monthProgress(year, month)
 
   function prevMonth() {
@@ -130,6 +134,12 @@ export default function ReportsPage() {
     new Map(categories.map(c => [c.id, c])),
     [categories]
   )
+  // Transfers category is excluded from daily/cumulative so frontend charts
+  // match the backend `monthly_summaries.total_net`, which also skips it.
+  const transferCategoryId = useMemo(
+    () => categories.find((c) => c.name === "Transfers")?.id ?? null,
+    [categories]
+  )
 
   const donutData = useMemo(() => {
     if (!summary?.category_breakdown) return []
@@ -148,44 +158,53 @@ export default function ReportsPage() {
       .sort((a, b) => b.value - a.value)
   }, [summary, categoryMap])
 
+  // Shared predicate for what counts as "spend" in the charts below.
+  // Mirrors the logic in lib/summaries.ts so the cumulative/daily charts
+  // match the headline net-spend number and the category donut.
+  const isSpendRow = (tx: TxPartial) =>
+    tx.amount > 0 &&
+    !tx.linked_reimbursement_id &&
+    tx.category_id !== transferCategoryId
+
   const dailyData = useMemo(() => {
     const dailyMap: Record<number, number> = {}
     for (const tx of transactions) {
-      // Reimbursement credits are already folded into the parent's net via
-      // reimbursed_amount — skip them so they don't reduce daily spend twice.
-      if (tx.linked_reimbursement_id) continue
-      if (tx.amount > 0) {
-        const day = new Date(tx.date + "T00:00:00").getDate()
-        const net = tx.amount - (tx.reimbursed_amount ?? 0)
-        dailyMap[day] = (dailyMap[day] ?? 0) + net
-      }
+      if (!isSpendRow(tx)) continue
+      const day = new Date(tx.date + "T00:00:00").getDate()
+      const net = tx.amount - (tx.reimbursed_amount ?? 0)
+      dailyMap[day] = (dailyMap[day] ?? 0) + net
     }
-    return Array.from({ length: new Date(year, month, 0).getDate() }, (_, i) => ({
+    return Array.from({ length: daysInMonth }, (_, i) => ({
       day: i + 1,
       amount: dailyMap[i + 1] ?? 0,
     }))
-  }, [transactions, year, month])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, daysInMonth, transferCategoryId])
 
   const cumulativeData = useMemo(() => {
-    const days = new Date(year, month, 0).getDate()
     const budgetLimit = totalBudget?.monthly_limit ?? 0
     let running = 0
     const result = []
-    for (let d = 1; d <= days; d++) {
-      const dayTx = transactions.filter(tx => {
-        if (tx.amount <= 0) return false
-        return new Date(tx.date + "T00:00:00").getDate() === d
-      })
-      running += dayTx.reduce((s, tx) => s + tx.amount - (tx.reimbursed_amount ?? 0), 0)
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dayTx = transactions.filter(
+        (tx) =>
+          isSpendRow(tx) &&
+          new Date(tx.date + "T00:00:00").getDate() === d
+      )
+      running += dayTx.reduce(
+        (s, tx) => s + tx.amount - (tx.reimbursed_amount ?? 0),
+        0
+      )
       const pastDay = isCurrentMonth ? d <= elapsed : true
       result.push({
         day: d,
-        actual: pastDay ? running : undefined as unknown as number,
-        pace: budgetLimit ? (budgetLimit / days) * d : 0,
+        actual: pastDay ? running : (undefined as unknown as number),
+        pace: budgetLimit ? (budgetLimit / daysInMonth) * d : 0,
       })
     }
     return result
-  }, [transactions, totalBudget, year, month, elapsed, isCurrentMonth])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, totalBudget, daysInMonth, elapsed, isCurrentMonth, transferCategoryId])
 
   const grossReimbursed = transactions
     .filter(t => t.is_group_pay && t.amount > 0)

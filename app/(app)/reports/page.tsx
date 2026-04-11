@@ -43,7 +43,10 @@ export default function ReportsPage() {
 
   const isCurrentMonth = year === now.getFullYear() && month === now.getMonth() + 1
 
-  type TxPartial = Pick<import("@/lib/supabase/types").Transaction, "date" | "amount" | "category_id" | "reimbursed_amount" | "is_group_pay">
+  type TxPartial = Pick<
+    import("@/lib/supabase/types").Transaction,
+    "date" | "amount" | "category_id" | "reimbursed_amount" | "is_group_pay" | "linked_reimbursement_id"
+  >
   type SummaryRow = { year: number; month: number; total_net: number }
 
   // Load categories
@@ -75,7 +78,7 @@ export default function ReportsPage() {
     queryFn: async () => {
       const { data } = await supabase
         .from("transactions")
-        .select("date, amount, category_id, reimbursed_amount, is_group_pay")
+        .select("date, amount, category_id, reimbursed_amount, is_group_pay, linked_reimbursement_id")
         .gte("date", monthStart)
         .lte("date", monthEnd)
         .eq("pending", false)
@@ -145,6 +148,9 @@ export default function ReportsPage() {
   const dailyData = useMemo(() => {
     const dailyMap: Record<number, number> = {}
     for (const tx of transactions) {
+      // Reimbursement credits are already folded into the parent's net via
+      // reimbursed_amount — skip them so they don't reduce daily spend twice.
+      if (tx.linked_reimbursement_id) continue
       if (tx.amount > 0) {
         const day = new Date(tx.date + "T00:00:00").getDate()
         const net = tx.amount - (tx.reimbursed_amount ?? 0)

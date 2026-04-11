@@ -1,31 +1,45 @@
 "use client"
 
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { usePlaidLink } from "react-plaid-link"
 import { Button } from "@/components/ui/button"
 import { Plus } from "lucide-react"
-import { createClient } from "@/lib/supabase/client"
 import { useQueryClient } from "@tanstack/react-query"
 
 interface PlaidLinkButtonProps {
   onSuccess?: () => void
+  /** When present, re-initializes Plaid Link to finish an OAuth flow. */
+  oauthRedirectUri?: string
 }
 
-export function PlaidLinkButton({ onSuccess }: PlaidLinkButtonProps) {
+const LINK_TOKEN_STORAGE_KEY = "plaid_link_token"
+
+export function PlaidLinkButton({ onSuccess, oauthRedirectUri }: PlaidLinkButtonProps) {
   const [linkToken, setLinkToken] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const queryClient = useQueryClient()
+
+  // On mount, if returning from OAuth, pull the stored link token
+  useEffect(() => {
+    if (oauthRedirectUri) {
+      const stored = window.localStorage.getItem(LINK_TOKEN_STORAGE_KEY)
+      if (stored) setLinkToken(stored)
+    }
+  }, [oauthRedirectUri])
 
   const getLinkToken = useCallback(async () => {
     setLoading(true)
     const res = await fetch("/api/plaid/create-link-token", { method: "POST" })
     const data = await res.json()
+    // Persist so OAuth re-entry can reuse the same token
+    window.localStorage.setItem(LINK_TOKEN_STORAGE_KEY, data.link_token)
     setLinkToken(data.link_token)
     setLoading(false)
   }, [])
 
   const { open, ready } = usePlaidLink({
     token: linkToken,
+    receivedRedirectUri: oauthRedirectUri,
     onSuccess: async (public_token, metadata) => {
       await fetch("/api/plaid/exchange-token", {
         method: "POST",
@@ -35,9 +49,12 @@ export function PlaidLinkButton({ onSuccess }: PlaidLinkButtonProps) {
           institution: metadata.institution,
         }),
       })
-      // Invalidate all data caches so new transactions appear
+      window.localStorage.removeItem(LINK_TOKEN_STORAGE_KEY)
       queryClient.invalidateQueries()
       onSuccess?.()
+    },
+    onExit: () => {
+      window.localStorage.removeItem(LINK_TOKEN_STORAGE_KEY)
     },
   })
 
@@ -47,10 +64,10 @@ export function PlaidLinkButton({ onSuccess }: PlaidLinkButtonProps) {
     }
   }, [linkToken, getLinkToken])
 
-  // Auto-open when token is ready
-  if (linkToken && ready) {
-    open()
-  }
+  // Auto-open when token is ready (including OAuth re-entry)
+  useEffect(() => {
+    if (linkToken && ready) open()
+  }, [linkToken, ready, open])
 
   return (
     <Button

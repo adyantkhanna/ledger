@@ -3,7 +3,7 @@
 import { type Transaction } from "@/lib/supabase/types"
 import { formatCurrency, formatDate } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { ArrowDownLeft, ArrowUpRight, Users } from "lucide-react"
+import { ArrowDownLeft, ArrowUpRight, Link2, Users } from "lucide-react"
 
 interface TransactionRowProps {
   transaction: Transaction & {
@@ -16,6 +16,7 @@ interface TransactionRowProps {
 export function TransactionRow({ transaction: tx, onClick }: TransactionRowProps) {
   const isCredit = tx.amount < 0
   const isGroupPay = tx.is_group_pay
+  const isLinkedReimbursement = Boolean(tx.linked_reimbursement_id)
   const pendingReimbursement =
     isGroupPay && (tx.reimbursed_amount ?? 0) < (tx.expected_reimbursement ?? tx.amount)
 
@@ -54,6 +55,9 @@ export function TransactionRow({ transaction: tx, onClick }: TransactionRowProps
                 pendingReimbursement ? "text-warning" : "text-muted-foreground"
               )}
             />
+          )}
+          {isLinkedReimbursement && (
+            <Link2 size={11} className="shrink-0 text-muted-foreground" />
           )}
           {tx.pending && (
             <span className="text-[10px] text-muted-foreground border border-border rounded px-1">

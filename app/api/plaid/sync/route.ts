@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { createClient, createServiceClient } from "@/lib/supabase/server"
 import { plaidClient } from "@/lib/plaid"
 import { mapPlaidCategory } from "@/lib/categories"
+import { recomputeMonthSummary } from "@/lib/summaries"
 
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({}))
@@ -45,8 +46,26 @@ export async function POST(request: NextRequest) {
   const merchantRuleMap = new Map(rules?.map((r: { merchant_name: string; category_id: string }) => [r.merchant_name.toLowerCase(), r.category_id]) ?? [])
 
   let totalSynced = 0
+  const errors: Array<{ item_id: string; step: string; message: string; plaid?: unknown }> = []
 
   for (const plaidItem of plaidItems) {
+    try {
+    // Diagnostic: log item status and any item-level error
+    const itemStatus = await plaidClient.itemGet({ access_token: plaidItem.access_token })
+    console.log("[plaid/sync] item status", {
+      institution: plaidItem.institution_name,
+      item_id: plaidItem.item_id,
+      available_products: itemStatus.data.item.available_products,
+      billed_products: itemStatus.data.item.billed_products,
+      products: itemStatus.data.item.products,
+      consented_products: (itemStatus.data.item as any).consented_products,
+      error: itemStatus.data.item.error,
+      update_type: itemStatus.data.item.update_type,
+      status_transactions: itemStatus.data.status?.transactions,
+      status_last_webhook: itemStatus.data.status?.last_webhook,
+      saved_cursor: plaidItem.cursor ? "(present)" : "(none)",
+    })
+
     // Get accounts for this item
     const accountsResponse = await plaidClient.accountsGet({
       access_token: plaidItem.access_token,
@@ -86,6 +105,14 @@ export async function POST(request: NextRequest) {
       })
 
       const { added, modified, removed, next_cursor, has_more } = syncResponse.data
+      console.log("[plaid/sync] transactionsSync page", {
+        institution: plaidItem.institution_name,
+        added: added.length,
+        modified: modified.length,
+        removed: removed.length,
+        has_more,
+        cursor_changed: cursor !== next_cursor,
+      })
 
       // Process added + modified transactions
       for (const tx of [...added, ...modified]) {
@@ -132,65 +159,34 @@ export async function POST(request: NextRequest) {
       .from("plaid_items")
       .update({ cursor, last_synced_at: new Date().toISOString() })
       .eq("id", plaidItem.id)
-  }
-
-  // Recompute monthly summaries for affected months
-  await recomputeCurrentMonthSummary(userId, service)
-
-  return NextResponse.json({ synced: totalSynced })
-}
-
-async function recomputeCurrentMonthSummary(userId: string, service: ReturnType<typeof createServiceClient>) {
-  const now = new Date()
-  const year = now.getFullYear()
-  const month = now.getMonth() + 1
-
-  const startDate = `${year}-${String(month).padStart(2, "0")}-01`
-  const endDate = `${year}-${String(month).padStart(2, "0")}-31`
-
-  const { data: txs } = await service
-    .from("transactions")
-    .select("amount, category_id, date, is_group_pay, reimbursed_amount")
-    .eq("user_id", userId)
-    .eq("pending", false)
-    .gte("date", startDate)
-    .lte("date", endDate)
-
-  if (!txs) return
-
-  let totalGross = 0
-  let totalIncome = 0
-  const categoryBreakdown: Record<string, number> = {}
-  const dailyBreakdown: Record<string, number> = {}
-
-  for (const tx of txs) {
-    const day = String(new Date(tx.date + "T00:00:00").getDate())
-    if (tx.amount > 0) {
-      totalGross += tx.amount
-      const net = tx.amount - (tx.reimbursed_amount ?? 0)
-      if (tx.category_id) {
-        categoryBreakdown[tx.category_id] = (categoryBreakdown[tx.category_id] ?? 0) + net
-      }
-      dailyBreakdown[day] = (dailyBreakdown[day] ?? 0) + net
-    } else {
-      totalIncome += Math.abs(tx.amount)
+    } catch (err: any) {
+      const plaidError = err?.response?.data
+      const message = plaidError?.error_message ?? err?.message ?? String(err)
+      console.error("[plaid/sync] item failed", {
+        item_id: plaidItem.item_id,
+        institution: plaidItem.institution_name,
+        message,
+        plaid: plaidError,
+      })
+      errors.push({
+        item_id: plaidItem.item_id,
+        step: "sync",
+        message,
+        plaid: plaidError,
+      })
+      // continue to next item instead of 500-ing the whole request
+      continue
     }
   }
 
-  const totalNet = totalGross - txs
-    .filter((t: any) => t.amount > 0)
-    .map((t: any) => (t.reimbursed_amount as number) ?? 0)
-    .reduce((a: number, b: number) => a + b, 0)
+  // Recompute monthly summary for the current month
+  try {
+    const now = new Date()
+    await recomputeMonthSummary(service as any, userId, now.getFullYear(), now.getMonth() + 1)
+  } catch (err: any) {
+    console.error("[plaid/sync] summary recompute failed", err?.message ?? err)
+  }
 
-  await service.from("monthly_summaries").upsert({
-    user_id: userId,
-    year,
-    month,
-    total_gross: totalGross,
-    total_net: totalNet,
-    total_income: totalIncome,
-    category_breakdown: categoryBreakdown,
-    daily_breakdown: dailyBreakdown,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: "user_id,year,month" })
+  console.log("[plaid/sync] done", { userId, synced: totalSynced, errors: errors.length })
+  return NextResponse.json({ synced: totalSynced, errors })
 }

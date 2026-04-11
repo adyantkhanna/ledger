@@ -11,13 +11,17 @@ export async function POST() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
 
+  const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"
+  const isHttps = appUrl.startsWith("https://")
+
   const response = await plaidClient.linkTokenCreate({
     user: { client_user_id: user.id },
     client_name: "Ledger",
     products: PLAID_PRODUCTS,
     country_codes: PLAID_COUNTRY_CODES,
     language: "en",
-    webhook: `${process.env.NEXT_PUBLIC_APP_URL}/api/plaid/webhook`,
+    webhook: `${appUrl}/api/plaid/webhook`,
+    ...(isHttps ? { redirect_uri: `${appUrl}/oauth-return` } : {}),
   })
 
   return NextResponse.json({ link_token: response.data.link_token })

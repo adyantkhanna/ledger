@@ -68,7 +68,10 @@ export default function HomePage() {
     },
   })
 
-  // Pending reimbursements
+  // Pending reimbursements — outgoing group-pay expenses that haven't been
+  // fully reimbursed yet. Explicitly excludes credits (amount <= 0) and any
+  // row that is itself a linked reimbursement child, because those can never
+  // be "owed to you" even if is_group_pay got set on them by mistake.
   const { data: pendingReimbursements = [] } = useQuery({
     queryKey: ["pending-reimbursements"],
     queryFn: async () => {
@@ -76,16 +79,11 @@ export default function HomePage() {
         .from("transactions")
         .select(`*, category:categories(name,icon,color), account:accounts(name,mask)`)
         .eq("is_group_pay", true)
-        .gt("expected_reimbursement", supabase.rpc as any)
-        .order("date", { ascending: false })
-      // Fallback: just fetch group pays and filter client-side
-      const { data: groupPays } = await supabase
-        .from("transactions")
-        .select(`*, category:categories(name,icon,color), account:accounts(name,mask)`)
-        .eq("is_group_pay", true)
+        .gt("amount", 0)
+        .is("linked_reimbursement_id", null)
         .order("date", { ascending: false })
         .limit(20)
-      return (groupPays ?? []).filter(
+      return (data ?? []).filter(
         (tx: any) => (tx.reimbursed_amount ?? 0) < (tx.expected_reimbursement ?? tx.amount)
       ) as (Transaction & { category?: any; account?: any })[]
     },

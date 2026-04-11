@@ -144,17 +144,31 @@ export default function ReportsPage() {
   const donutData = useMemo(() => {
     if (!summary?.category_breakdown) return []
     const breakdown = summary.category_breakdown as Record<string, number>
-    return Object.entries(breakdown)
-      .map(([catId, amount]) => {
-        const cat = categoryMap.get(catId)
-        return {
-          name: cat?.name ?? "Other",
+    // Aggregate by resolved name so that any stale category_ids in the
+    // summary (e.g. from before defaults were seeded or after a category
+    // rename) all collapse into a single "Other" slice instead of
+    // producing duplicate-keyed chart entries.
+    const grouped = new Map<
+      string,
+      { name: string; value: number; color: string; icon: string }
+    >()
+    for (const [catId, amount] of Object.entries(breakdown)) {
+      const cat = categoryMap.get(catId)
+      const name = cat?.name ?? "Other"
+      const existing = grouped.get(name)
+      if (existing) {
+        existing.value += amount
+      } else {
+        grouped.set(name, {
+          name,
           value: amount,
           color: cat?.color ?? "#6b6b6b",
           icon: cat?.icon ?? "📌",
-        }
-      })
-      .filter(d => d.value > 0)
+        })
+      }
+    }
+    return Array.from(grouped.values())
+      .filter((d) => d.value > 0)
       .sort((a, b) => b.value - a.value)
   }, [summary, categoryMap])
 

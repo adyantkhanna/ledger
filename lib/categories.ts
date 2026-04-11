@@ -36,9 +36,13 @@ export const DEFAULT_CATEGORIES = [
 export const PLAID_CATEGORY_MAP: Record<string, string> = {
   // ---- personal_finance_category.detailed ----
   // Explicit "true transfers" — these are balance movements, not spend.
+  // Narrower than you might expect: we deliberately do NOT include
+  // TRANSFER_*_ACCOUNT_TRANSFER. Plaid's ML applies that bucket to p2p
+  // payment services (Venmo, Zelle, Cash App, PayPal) as well as
+  // genuine same-bank transfers, so trusting it auto-excludes too many
+  // real expenses. Users can still tag true inter-account moves manually;
+  // doing so creates a merchant_category_rule that catches future ones.
   "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT": "Transfers",
-  "TRANSFER_IN_ACCOUNT_TRANSFER": "Transfers",
-  "TRANSFER_OUT_ACCOUNT_TRANSFER": "Transfers",
   "TRANSFER_IN_SAVINGS": "Transfers",
   "TRANSFER_OUT_SAVINGS": "Transfers",
   "TRANSFER_IN_INVESTMENT_AND_RETIREMENT_FUNDS": "Transfers",

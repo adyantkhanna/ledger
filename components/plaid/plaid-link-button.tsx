@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { usePlaidLink } from "react-plaid-link"
 import { Button } from "@/components/ui/button"
 import { Plus } from "lucide-react"
@@ -17,6 +17,7 @@ const LINK_TOKEN_STORAGE_KEY = "plaid_link_token"
 export function PlaidLinkButton({ onSuccess, oauthRedirectUri }: PlaidLinkButtonProps) {
   const [linkToken, setLinkToken] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const hasOpenedRef = useRef(false)
   const queryClient = useQueryClient()
 
   // On mount, if returning from OAuth, pull the stored link token
@@ -50,11 +51,13 @@ export function PlaidLinkButton({ onSuccess, oauthRedirectUri }: PlaidLinkButton
         }),
       })
       window.localStorage.removeItem(LINK_TOKEN_STORAGE_KEY)
+      setLinkToken(null)
       queryClient.invalidateQueries()
       onSuccess?.()
     },
     onExit: () => {
       window.localStorage.removeItem(LINK_TOKEN_STORAGE_KEY)
+      setLinkToken(null)
     },
   })
 
@@ -64,9 +67,19 @@ export function PlaidLinkButton({ onSuccess, oauthRedirectUri }: PlaidLinkButton
     }
   }, [linkToken, getLinkToken])
 
-  // Auto-open when token is ready (including OAuth re-entry)
+  // Auto-open when token is ready (including OAuth re-entry).
+  // Guard against re-opening after onSuccess/onExit — the `open` reference
+  // changes as Plaid Link updates its internal state, which would otherwise
+  // re-trigger this effect and reopen the modal.
   useEffect(() => {
-    if (linkToken && ready) open()
+    if (!linkToken) {
+      hasOpenedRef.current = false
+      return
+    }
+    if (ready && !hasOpenedRef.current) {
+      hasOpenedRef.current = true
+      open()
+    }
   }, [linkToken, ready, open])
 
   return (

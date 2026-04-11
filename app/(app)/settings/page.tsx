@@ -80,7 +80,8 @@ function ConnectedAccountsSection() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ item_id: item.item_id }),
       })
-      queryClient.invalidateQueries()
+      queryClient.invalidateQueries({ queryKey: ["plaid-items"] })
+      queryClient.invalidateQueries({ queryKey: ["transactions"] })
     }
     setSyncing(null)
   }

@@ -117,7 +117,15 @@ export async function POST(request: NextRequest) {
       // Process added + modified transactions
       for (const tx of [...added, ...modified]) {
         const merchantKey = (tx.merchant_name ?? tx.name ?? "").toLowerCase()
-        const categoryName = mapPlaidCategory(tx.personal_finance_category?.primary ?? tx.category?.[0] ?? null)
+        // Prefer `detailed` so we can distinguish real transfers (credit
+        // card autopay, investment contributions) from peer-to-peer
+        // payments (Venmo/Zelle/Cash App) that Plaid lumps under the same
+        // `primary`.
+        const categoryName = mapPlaidCategory(
+          tx.personal_finance_category?.detailed ?? null,
+          tx.personal_finance_category?.primary ?? null,
+          tx.category?.[0] ?? null,
+        )
 
         const categoryId =
           merchantRuleMap.get(merchantKey) ??
@@ -133,7 +141,11 @@ export async function POST(request: NextRequest) {
           amount: tx.amount, // Plaid: positive = debit, negative = credit
           merchant_name: tx.merchant_name ?? tx.name,
           description: tx.name,
-          plaid_category: tx.personal_finance_category?.primary ?? tx.category?.join(", ") ?? null,
+          plaid_category:
+            tx.personal_finance_category?.detailed ??
+            tx.personal_finance_category?.primary ??
+            tx.category?.join(", ") ??
+            null,
           category_id: categoryId,
           pending: tx.pending,
         }, { onConflict: "plaid_transaction_id" })

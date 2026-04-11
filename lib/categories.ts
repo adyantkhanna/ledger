@@ -16,14 +16,66 @@ export const DEFAULT_CATEGORIES = [
 ] as const
 
 /**
- * Maps Plaid's category strings to our default category names.
+ * Maps Plaid's category identifiers to our default category names.
  *
- * Covers two taxonomies:
- * 1. Legacy `category` array, joined with commas (e.g. "Food and Drink, Restaurants")
- * 2. `personal_finance_category.primary` (e.g. "LOAN_PAYMENTS", "TRANSFER_OUT")
- *    — Plaid's newer taxonomy, preferred when present.
+ * Covers three taxonomies, checked in order:
+ * 1. `personal_finance_category.detailed` — most specific, e.g.
+ *    "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT". We rely on this to distinguish
+ *    "real transfers" (credit card autopay, moves between own accounts,
+ *    investment contributions) from peer-to-peer payments like Venmo that
+ *    Plaid buckets into the same primary but are usually real spend.
+ * 2. `personal_finance_category.primary` — e.g. "FOOD_AND_DRINK". Used when
+ *    `detailed` has no mapping or is missing. Intentionally excludes the
+ *    blunt `TRANSFER_IN` / `TRANSFER_OUT` / `LOAN_PAYMENTS` buckets so that
+ *    ambiguous rows fall through to "Other" rather than being silently
+ *    excluded from spend totals.
+ * 3. Legacy `category` array joined with commas (e.g. "Food and Drink,
+ *    Restaurants"). Mostly irrelevant for modern Plaid items which always
+ *    populate `personal_finance_category`, but kept as a safety net.
  */
 export const PLAID_CATEGORY_MAP: Record<string, string> = {
+  // ---- personal_finance_category.detailed ----
+  // Explicit "true transfers" — these are balance movements, not spend.
+  "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT": "Transfers",
+  "TRANSFER_IN_ACCOUNT_TRANSFER": "Transfers",
+  "TRANSFER_OUT_ACCOUNT_TRANSFER": "Transfers",
+  "TRANSFER_IN_SAVINGS": "Transfers",
+  "TRANSFER_OUT_SAVINGS": "Transfers",
+  "TRANSFER_IN_INVESTMENT_AND_RETIREMENT_FUNDS": "Transfers",
+  "TRANSFER_OUT_INVESTMENT_AND_RETIREMENT_FUNDS": "Transfers",
+  // Income sub-categories (in case primary INCOME isn't set)
+  "INCOME_WAGES": "Income",
+  "INCOME_DIVIDENDS": "Income",
+  "INCOME_INTEREST_EARNED": "Income",
+  "INCOME_RETIREMENT_PENSION": "Income",
+  "INCOME_TAX_REFUND": "Income",
+  "INCOME_OTHER_INCOME": "Income",
+  // NOTE intentionally *not* mapped to Transfers:
+  //   TRANSFER_OUT_OTHER_TRANSFER_OUT / TRANSFER_IN_OTHER_TRANSFER_IN
+  //     — Venmo, Zelle, Cash App. Usually real expenses or income.
+  //   LOAN_PAYMENTS_CAR_PAYMENT / LOAN_PAYMENTS_MORTGAGE_PAYMENT /
+  //   LOAN_PAYMENTS_STUDENT_LOAN_PAYMENT / LOAN_PAYMENTS_PERSONAL_LOAN_PAYMENT
+  //     — real expenses that should count toward spend.
+  //   TRANSFER_OUT_WITHDRAWAL — ATM withdrawal, arguably spend.
+  // These fall through to "Other" so the user can categorize manually.
+
+  // ---- personal_finance_category.primary ----
+  "INCOME": "Income",
+  "BANK_FEES": "Other",
+  "FOOD_AND_DRINK": "Food & Drink",
+  "GENERAL_MERCHANDISE": "Shopping",
+  "HOME_IMPROVEMENT": "Shopping",
+  "MEDICAL": "Health",
+  "PERSONAL_CARE": "Health",
+  "GENERAL_SERVICES": "Other",
+  "GOVERNMENT_AND_NON_PROFIT": "Other",
+  "TRANSPORTATION": "Transport",
+  "TRAVEL": "Travel",
+  "RENT_AND_UTILITIES": "Rent & Housing",
+  "ENTERTAINMENT": "Entertainment",
+  // Deliberately no TRANSFER_IN / TRANSFER_OUT / LOAN_PAYMENTS here —
+  // those need `detailed` resolution above to avoid false transfers.
+
   // ---- Legacy category strings ----
   "Food and Drink": "Food & Drink",
   "Food and Drink, Restaurants": "Food & Drink",
@@ -38,9 +90,6 @@ export const PLAID_CATEGORY_MAP: Record<string, string> = {
   "Travel, Parking": "Transport",
   "Travel, Public Transportation Services": "Transport",
   "Travel, Taxi": "Transport",
-  "Transfer, Venmo": "Transfers",
-  "Transfer": "Transfers",
-  "Payment": "Transfers",
   "Payment, Rent": "Rent & Housing",
   "Service, Insurance": "Health",
   "Healthcare, Pharmacies": "Health",
@@ -56,35 +105,33 @@ export const PLAID_CATEGORY_MAP: Record<string, string> = {
   "Service, Telecommunication Services": "Subscriptions",
   "Deposit": "Income",
   "Payroll": "Income",
-
-  // ---- personal_finance_category.primary (Plaid's newer taxonomy) ----
-  // Critical: payments between your own accounts (credit card autopay,
-  // bank transfers) must map to "Transfers" so they are excluded from
-  // spend/income totals in monthly summaries.
-  "LOAN_PAYMENTS": "Transfers",
-  "TRANSFER_IN": "Transfers",
-  "TRANSFER_OUT": "Transfers",
-  "INCOME": "Income",
-  "BANK_FEES": "Other",
-  "FOOD_AND_DRINK": "Food & Drink",
-  "GENERAL_MERCHANDISE": "Shopping",
-  "HOME_IMPROVEMENT": "Shopping",
-  "MEDICAL": "Health",
-  "PERSONAL_CARE": "Health",
-  "GENERAL_SERVICES": "Other",
-  "GOVERNMENT_AND_NON_PROFIT": "Other",
-  "TRANSPORTATION": "Transport",
-  "TRAVEL": "Travel",
-  "RENT_AND_UTILITIES": "Rent & Housing",
-  "ENTERTAINMENT": "Entertainment",
+  // Removed the blunt "Transfer" / "Transfer, Venmo" / "Payment" legacy
+  // entries for the same reason we removed the primary ones: they caught
+  // Venmo-style real expenses as transfers.
 }
 
-export function mapPlaidCategory(plaidCategory: string | null): string {
-  if (!plaidCategory) return "Other"
-  // Try exact match first
-  if (PLAID_CATEGORY_MAP[plaidCategory]) return PLAID_CATEGORY_MAP[plaidCategory]
-  // Try prefix match
-  const prefix = plaidCategory.split(",")[0].trim()
-  if (PLAID_CATEGORY_MAP[prefix]) return PLAID_CATEGORY_MAP[prefix]
+/**
+ * Resolves Plaid's category fields to one of our default category names.
+ * Tries each candidate in order and returns the first mapping hit. Falls
+ * back to "Other" if nothing matches.
+ *
+ * Typical call from the sync route:
+ *   mapPlaidCategory(
+ *     tx.personal_finance_category?.detailed ?? null,
+ *     tx.personal_finance_category?.primary ?? null,
+ *     tx.category?.[0] ?? null
+ *   )
+ */
+export function mapPlaidCategory(...candidates: Array<string | null>): string {
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    // Exact match
+    if (PLAID_CATEGORY_MAP[candidate]) return PLAID_CATEGORY_MAP[candidate]
+    // Prefix match on comma (legacy strings)
+    const prefix = candidate.split(",")[0].trim()
+    if (prefix !== candidate && PLAID_CATEGORY_MAP[prefix]) {
+      return PLAID_CATEGORY_MAP[prefix]
+    }
+  }
   return "Other"
 }

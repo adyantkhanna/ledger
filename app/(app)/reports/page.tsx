@@ -72,7 +72,9 @@ export default function ReportsPage() {
     },
   })
 
-  // Raw transactions for this month
+  // Raw transactions for this month. Filter hides orphaned rows from
+  // removed plaid_items; manual transactions (plaid_transaction_id null)
+  // are exempt.
   const { data: transactions = [] } = useQuery<TxPartial[]>({
     queryKey: ["transactions", monthStart, monthEnd],
     queryFn: async () => {
@@ -82,6 +84,7 @@ export default function ReportsPage() {
         .gte("date", monthStart)
         .lte("date", monthEnd)
         .eq("pending", false)
+        .or("account_id.not.is.null,plaid_transaction_id.is.null")
         .order("date")
       return (data ?? []) as TxPartial[]
     },

@@ -75,6 +75,8 @@ export default function FeedPage() {
     },
   })
 
+  // Filter hides orphaned rows from removed plaid_items (account_id is null
+  // but plaid_transaction_id is still set). Manual transactions are exempt.
   const { data: transactions = [], refetch } = useQuery({
     queryKey: ["transactions", from, to],
     queryFn: async () => {
@@ -87,6 +89,7 @@ export default function FeedPage() {
         `)
         .gte("date", from)
         .lte("date", to)
+        .or("account_id.not.is.null,plaid_transaction_id.is.null")
         .order("date", { ascending: false })
         .order("created_at", { ascending: false })
       return (data ?? []) as (Transaction & { category?: any; account?: any })[]

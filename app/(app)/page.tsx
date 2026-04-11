@@ -52,7 +52,11 @@ export default function HomePage() {
     },
   })
 
-  // Recent transactions (last 7)
+  // Recent transactions (last 7).
+  // Filter hides orphaned rows from removed plaid_items: transactions.account_id
+  // is ON DELETE SET NULL, so after removing an institution the old Plaid rows
+  // linger with account_id = null. Manual transactions (plaid_transaction_id
+  // null) are exempt so they still show even though they have no account.
   const { data: recentTxs = [] } = useQuery({
     queryKey: ["transactions-recent"],
     queryFn: async () => {
@@ -61,6 +65,7 @@ export default function HomePage() {
         .select(`*, category:categories(name,icon,color), account:accounts(name,mask)`)
         .gte("date", monthStart)
         .lte("date", today)
+        .or("account_id.not.is.null,plaid_transaction_id.is.null")
         .order("date", { ascending: false })
         .order("created_at", { ascending: false })
         .limit(7)
@@ -81,6 +86,7 @@ export default function HomePage() {
         .eq("is_group_pay", true)
         .gt("amount", 0)
         .is("linked_reimbursement_id", null)
+        .or("account_id.not.is.null,plaid_transaction_id.is.null")
         .order("date", { ascending: false })
         .limit(20)
       return (data ?? []).filter(

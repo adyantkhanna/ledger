@@ -5,10 +5,16 @@ import type { SupabaseClient } from "@supabase/supabase-js"
  * `transactions` table. Shared between the plaid sync route and the
  * on-demand recompute endpoint.
  *
- * Excludes transactions whose `linked_reimbursement_id` is set — those are
- * reimbursement credits already accounted for via the parent's
- * `reimbursed_amount` (e.g. a Venmo payback against a group dinner).
- * Counting them as income would double-count.
+ * Exclusions:
+ * - Reimbursement children (`linked_reimbursement_id` set): already
+ *   accounted for via the parent's `reimbursed_amount`; counting them
+ *   as income would double-count.
+ * - Transfers (category = "Transfers"): movement between your own
+ *   accounts — e.g. credit card autopay payments — aren't spend or
+ *   income, they're just balance shuffles. The actual purchases are
+ *   already captured at the card-swipe level.
+ * - Orphaned Plaid rows (account_id null but plaid_transaction_id set):
+ *   leftovers from removed plaid_items, should not contribute to totals.
  */
 export async function recomputeMonthSummary(
   client: SupabaseClient,
@@ -22,15 +28,25 @@ export async function recomputeMonthSummary(
   const lastDay = new Date(year, month, 0).getDate()
   const endDate = `${year}-${pad(month)}-${pad(lastDay)}`
 
+  // Look up the "Transfers" category id so we can exclude its rows.
+  const { data: transferCat } = await client
+    .from("categories")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("name", "Transfers")
+    .maybeSingle()
+  const transferCategoryId = (transferCat as { id: string } | null)?.id ?? null
+
   const { data: txs, error } = await client
     .from("transactions")
     .select(
-      "amount, category_id, date, is_group_pay, reimbursed_amount, linked_reimbursement_id"
+      "amount, category_id, date, is_group_pay, reimbursed_amount, linked_reimbursement_id, account_id, plaid_transaction_id"
     )
     .eq("user_id", userId)
     .eq("pending", false)
     .gte("date", startDate)
     .lte("date", endDate)
+    .or("account_id.not.is.null,plaid_transaction_id.is.null")
 
   if (error) throw error
   if (!txs) return
@@ -44,6 +60,8 @@ export async function recomputeMonthSummary(
     // Skip reimbursement children — they're folded into the parent's net
     // via `reimbursed_amount` below.
     if (tx.linked_reimbursement_id) continue
+    // Skip self-transfers (credit card payments, bank transfers).
+    if (transferCategoryId && tx.category_id === transferCategoryId) continue
 
     const day = String(new Date(tx.date + "T00:00:00").getDate())
     if (tx.amount > 0) {
@@ -60,7 +78,12 @@ export async function recomputeMonthSummary(
   }
 
   const totalReimbursed = txs
-    .filter((t) => !t.linked_reimbursement_id && t.amount > 0)
+    .filter(
+      (t) =>
+        !t.linked_reimbursement_id &&
+        t.amount > 0 &&
+        (!transferCategoryId || t.category_id !== transferCategoryId)
+    )
     .reduce((sum, t) => sum + ((t.reimbursed_amount as number) ?? 0), 0)
   const totalNet = totalGross - totalReimbursed
 

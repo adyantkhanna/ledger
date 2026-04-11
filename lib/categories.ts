@@ -17,9 +17,14 @@ export const DEFAULT_CATEGORIES = [
 
 /**
  * Maps Plaid's category strings to our default category names.
- * Plaid returns strings like "Food and Drink, Restaurants" or "Travel, Airlines"
+ *
+ * Covers two taxonomies:
+ * 1. Legacy `category` array, joined with commas (e.g. "Food and Drink, Restaurants")
+ * 2. `personal_finance_category.primary` (e.g. "LOAN_PAYMENTS", "TRANSFER_OUT")
+ *    — Plaid's newer taxonomy, preferred when present.
  */
 export const PLAID_CATEGORY_MAP: Record<string, string> = {
+  // ---- Legacy category strings ----
   "Food and Drink": "Food & Drink",
   "Food and Drink, Restaurants": "Food & Drink",
   "Food and Drink, Fast Food": "Food & Drink",
@@ -51,6 +56,27 @@ export const PLAID_CATEGORY_MAP: Record<string, string> = {
   "Service, Telecommunication Services": "Subscriptions",
   "Deposit": "Income",
   "Payroll": "Income",
+
+  // ---- personal_finance_category.primary (Plaid's newer taxonomy) ----
+  // Critical: payments between your own accounts (credit card autopay,
+  // bank transfers) must map to "Transfers" so they are excluded from
+  // spend/income totals in monthly summaries.
+  "LOAN_PAYMENTS": "Transfers",
+  "TRANSFER_IN": "Transfers",
+  "TRANSFER_OUT": "Transfers",
+  "INCOME": "Income",
+  "BANK_FEES": "Other",
+  "FOOD_AND_DRINK": "Food & Drink",
+  "GENERAL_MERCHANDISE": "Shopping",
+  "HOME_IMPROVEMENT": "Shopping",
+  "MEDICAL": "Health",
+  "PERSONAL_CARE": "Health",
+  "GENERAL_SERVICES": "Other",
+  "GOVERNMENT_AND_NON_PROFIT": "Other",
+  "TRANSPORTATION": "Transport",
+  "TRAVEL": "Travel",
+  "RENT_AND_UTILITIES": "Rent & Housing",
+  "ENTERTAINMENT": "Entertainment",
 }
 
 export function mapPlaidCategory(plaidCategory: string | null): string {

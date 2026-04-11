@@ -1,9 +1,9 @@
 "use client"
 
 import { type Transaction } from "@/lib/supabase/types"
-import { formatCurrency, formatDate } from "@/lib/format"
+import { formatCurrency, formatRelativeDate } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { ArrowDownLeft, ArrowUpRight, Link2, Users } from "lucide-react"
+import { Link2, Users } from "lucide-react"
 
 interface TransactionRowProps {
   transaction: Transaction & {
@@ -11,9 +11,15 @@ interface TransactionRowProps {
     account?: { name: string; mask: string | null } | null
   }
   onClick?: () => void
+  /**
+   * Show the transaction date inline. Used on pages like Home where the
+   * row is not already grouped under a date header. The Feed page groups
+   * rows by date so it leaves this off.
+   */
+  showDate?: boolean
 }
 
-export function TransactionRow({ transaction: tx, onClick }: TransactionRowProps) {
+export function TransactionRow({ transaction: tx, onClick, showDate }: TransactionRowProps) {
   const isCredit = tx.amount < 0
   const isGroupPay = tx.is_group_pay
   const isLinkedReimbursement = Boolean(tx.linked_reimbursement_id)
@@ -75,6 +81,11 @@ export function TransactionRow({ transaction: tx, onClick }: TransactionRowProps
           {tx.account?.mask && (
             <span className="text-[10px] text-muted-foreground">
               ···{tx.account.mask}
+            </span>
+          )}
+          {showDate && (
+            <span className="text-[10px] text-muted-foreground tabular-nums">
+              {formatRelativeDate(tx.date)}
             </span>
           )}
         </div>

@@ -234,6 +234,7 @@ export default function HomePage() {
               <TransactionRow
                 key={tx.id}
                 transaction={tx}
+                showDate
                 onClick={() => setSelectedTx(tx)}
               />
             ))

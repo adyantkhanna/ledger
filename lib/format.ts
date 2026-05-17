@@ -18,6 +18,7 @@ export function formatCurrency(amount: number, opts?: { compact?: boolean }): st
 
 /** Format a date as "Apr 3" */
 export function formatDate(date: string | Date): string {
+  // Appending T00:00:00 forces local-midnight parsing; a bare YYYY-MM-DD is parsed as UTC.
   const d = typeof date === "string" ? new Date(date + "T00:00:00") : date
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric" })
 }
